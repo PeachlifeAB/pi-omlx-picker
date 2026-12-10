@@ -47,7 +47,7 @@ type OnStreamTimeout = (event: StreamTimeoutEvent) => void;
 type AttemptResult = "completed" | "reissue" | "timed-out";
 
 function firstDeltaTimeoutMessage(timeoutMs: number, attempts: number): string {
-	return `OMLX stream timed out: no text, thinking, or tool delta arrived within ${timeoutMs}ms after response headers on ${attempts} attempts.`;
+	return `OMLX stream timed out: no text, thinking, or tool delta arrived within ${timeoutMs}ms after response headers on ${attempts} attempts. If the model is slow to start (e.g. long prompt prefill), raise the limit with OMLX_STREAM_FIRST_DELTA_TIMEOUT_MS (e.g. 600000 for 10 minutes) and restart Pi.`;
 }
 
 export function resolveFirstDeltaTimeoutMs(): number {
