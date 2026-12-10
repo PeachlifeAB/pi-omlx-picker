@@ -1,6 +1,6 @@
 # Configuration
 
-The normal path is Pi's built-in `/login` flow: choose **API key**, choose **OMLX**, enter the API key, then select an OMLX model with `/model`. The rest of this page documents the base URL override, the optional model metadata overlay, and the stream timeout knob.
+The normal path is Pi's built-in `/login` flow: run `/login omlx` (or `/login`, choose **Sign in with an account**, then choose **OMLX**), enter the base URL, then the API key (leave it empty if your server has no key), then select an OMLX model with `/model`. The rest of this page documents the base URL override, the optional model metadata overlay, and the stream timeout knob.
 
 ## Where credentials live
 
