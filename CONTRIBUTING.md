@@ -24,7 +24,7 @@ Run via [`mise`](https://mise.jdx.dev/):
 
 ## Triage order
 
-1. Read the latest provider events in `log/provider-debug.log` (or `~/.pi/packages/pi-omlx-picker/log/provider-debug.log` when installed via Pi). Look for `assistant_stop_diagnosis` and the most recent `before_provider_request` / `after_provider_response` pair. The latest `mise run smoke:omlx` proof lives in `log/smoke-test/<iso-timestamp>.json`.
+1. Read the latest provider events in `log/provider-debug.log` (or `~/.pi/packages/pi-omlx-picker/log/provider-debug.log` when installed via Pi). Look for the most recent `before_provider_request` and any `stream_error_normalized` / `stream_throw_normalized` events. The latest `mise run smoke:omlx` proof lives in `log/smoke-test/<iso-timestamp>.json`.
 2. Inspect Pi host state: `mise run debug:pi`.
 3. Inspect OMLX config and model files: `mise run debug:omlx`.
 4. Run live smoke: `mise run smoke:omlx`.
