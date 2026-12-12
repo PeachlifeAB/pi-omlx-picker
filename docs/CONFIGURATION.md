@@ -4,7 +4,7 @@ The normal path is Pi's built-in `/login` flow: run `/login omlx` (or `/login`, 
 
 ## Where credentials live
 
-`/login` writes the API key to `~/.pi/agent/auth.json` under the `omlx` provider key — the same file Pi uses for native providers. Use Pi's built-in `/logout` to remove stored OMLX credentials.
+`/login` writes the base URL and API key to `~/.pi/agent/auth.json` under the `omlx` provider key — the same file Pi uses for native providers. Use Pi's built-in `/logout` to remove stored OMLX credentials.
 
 `pi uninstall pi-omlx-picker` does not touch `auth.json`. Reinstall picks up where you left off; use `/logout` or delete the `omlx` entry yourself to scrub.
 
@@ -53,5 +53,3 @@ Per-model schema:
 ## Stream timeout
 
 `OMLX_STREAM_FIRST_DELTA_TIMEOUT_MS` (default `120000`) controls how long the stream wrapper waits for the first meaningful body event (text delta, thinking delta, tool-call start, done, or error) after response headers arrive. On timeout the request aborts, retries once, and on the second failure emits an assistant error.
-
-Each timeout writes a `stream_first_delta_timeout` line to the provider debug log with `model`, `timeoutMs`, `attempt`, `maxAttempts`, and `final`.
