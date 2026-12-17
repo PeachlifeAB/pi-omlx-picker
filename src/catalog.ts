@@ -26,6 +26,7 @@ export interface OmlxModel {
 	ttlSeconds?: number;
 	indexCacheFreq?: number;
 	reasoningParser?: string;
+	reasoningLevels?: string[];
 	activeProfileName?: string;
 	modelType?: string | null;
 	settingsSummary?: Record<string, unknown>;
@@ -64,6 +65,7 @@ interface OmlxModelsStatusResponse {
 		ttl_seconds?: number;
 		index_cache_freq?: number;
 		reasoning_parser?: string | null;
+		reasoning_levels?: unknown;
 		active_profile_name?: string | null;
 		model_type?: string | null;
 		engine_type?: string | null;
@@ -163,6 +165,16 @@ export function parseModelsStatusResponse(json: unknown): OmlxModel[] {
 			entry.reasoning_parser.trim()
 		)
 			m.reasoningParser = entry.reasoning_parser;
+		if (Array.isArray(entry.reasoning_levels)) {
+			m.reasoningLevels = Array.from(
+				new Set(
+					entry.reasoning_levels
+						.filter((item): item is string => typeof item === "string")
+						.map((item) => item.trim().toLowerCase())
+						.filter(Boolean),
+				),
+			);
+		}
 		if (
 			typeof entry.active_profile_name === "string" &&
 			entry.active_profile_name.trim()

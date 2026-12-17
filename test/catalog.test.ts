@@ -167,6 +167,54 @@ test("parseModelsStatusResponse throws on missing models array", () => {
 	assert.throws(() => parseModelsStatusResponse({}), /models/);
 });
 
+test("parseModelsStatusResponse extracts and normalizes reasoning_levels", () => {
+	const json = {
+		models: [
+			{
+				id: "qwen4",
+				thinking_default: null,
+				reasoning_levels: ["Off", " low ", "HIGH", "xhigh", "low", "", 42],
+			},
+			{
+				id: "qwen36",
+				thinking_default: true,
+				reasoning_levels: ["off", "on"],
+			},
+			{
+				id: "asr",
+				thinking_default: null,
+				reasoning_levels: [],
+			},
+			{
+				id: "legacy",
+				thinking_default: true,
+			},
+		],
+	};
+
+	assert.deepEqual(parseModelsStatusResponse(json), [
+		{
+			id: "qwen4",
+			thinkingDefault: null,
+			reasoningLevels: ["off", "low", "high", "xhigh"],
+		},
+		{
+			id: "qwen36",
+			thinkingDefault: true,
+			reasoningLevels: ["off", "on"],
+		},
+		{
+			id: "asr",
+			thinkingDefault: null,
+			reasoningLevels: [],
+		},
+		{
+			id: "legacy",
+			thinkingDefault: true,
+		},
+	]);
+});
+
 test("fetchModels prefers /models/status", async () => {
 	const originalFetch = globalThis.fetch;
 	const calls: string[] = [];
