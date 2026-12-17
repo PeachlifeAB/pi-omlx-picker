@@ -50,7 +50,9 @@ export function createLoginOmlx(register: RegisterOmlxFromLogin) {
 		return {
 			access: apiKey,
 			refresh: "",
-			expires: Number.POSITIVE_INFINITY,
+			// Pi drops an oauth credential whose `expires` is not finite, and JSON
+			// writes Infinity as null.
+			expires: Number.MAX_SAFE_INTEGER,
 			baseUrl,
 		};
 	};

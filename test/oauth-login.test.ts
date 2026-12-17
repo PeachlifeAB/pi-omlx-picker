@@ -29,6 +29,16 @@ test("loginOmlx prompts for base URL then API key and normalizes the URL", async
 	assert.equal(creds.refresh, "");
 });
 
+test("loginOmlx returns an expiry that survives a JSON round trip as a finite number", async () => {
+	const loginOmlx = createLoginOmlx(registerOk);
+	const creds = await loginOmlx(
+		callbacksReturning("http://127.0.0.1:8000", "omlx-key"),
+	);
+	const { expires } = JSON.parse(JSON.stringify(creds)) as { expires: unknown };
+	assert.ok(typeof expires === "number" && Number.isFinite(expires));
+	assert.ok(expires > Date.now());
+});
+
 test("loginOmlx accepts an empty API key for a keyless server", async () => {
 	const loginOmlx = createLoginOmlx(registerOk);
 	const creds = await loginOmlx(

@@ -60,7 +60,7 @@ test("load reads keyless oauth-shaped credential (baseUrl only, empty access)", 
 			type: "oauth",
 			access: "",
 			refresh: "",
-			expires: Number.POSITIVE_INFINITY,
+			expires: Number.MAX_SAFE_INTEGER,
 			baseUrl: "https://omlx.example.com/v1",
 		},
 	});
