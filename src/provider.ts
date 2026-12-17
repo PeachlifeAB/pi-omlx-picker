@@ -9,6 +9,7 @@ import {
 	type StreamTimeoutEvent,
 	streamOmlxOpenAICompletions,
 } from "./stream.ts";
+import { buildThinkingLevelMap, isReasoningCapable } from "./thinking.ts";
 import { thinkingFormatFor } from "./thinking-format.ts";
 
 const BASE_COMPAT = {
@@ -58,8 +59,12 @@ function requirePositive(
 }
 
 function toProviderModel(m: OmlxModel): ProviderModelConfig {
-	const reasoning = m.thinkingDefault === true;
-	return {
+	const reasoning = isReasoningCapable(m.thinkingDefault, m.reasoningLevels);
+	const thinkingLevelMap = reasoning
+		? buildThinkingLevelMap(m.reasoningLevels)
+		: undefined;
+	const supportsReasoningEffort = thinkingLevelMap !== undefined;
+	const model: ProviderModelConfig = {
 		id: m.id,
 		name: m.displayName ?? m.id,
 		reasoning,
@@ -67,8 +72,19 @@ function toProviderModel(m: OmlxModel): ProviderModelConfig {
 		cost: { ...FREE_COST },
 		contextWindow: requirePositive(m.contextWindow, m.id, "max_context_window"),
 		maxTokens: requirePositive(m.maxTokens, m.id, "max_tokens"),
-		compat: reasoning
-			? { ...BASE_COMPAT, thinkingFormat: thinkingFormatFor(m.reasoningParser) }
-			: { ...BASE_COMPAT },
+		compat: supportsReasoningEffort
+			? {
+					...BASE_COMPAT,
+					supportsReasoningEffort: true,
+					thinkingFormat: "openai",
+				}
+			: reasoning
+				? {
+						...BASE_COMPAT,
+						thinkingFormat: thinkingFormatFor(m.reasoningParser),
+					}
+				: { ...BASE_COMPAT },
 	};
+	if (thinkingLevelMap) model.thinkingLevelMap = thinkingLevelMap;
+	return model;
 }

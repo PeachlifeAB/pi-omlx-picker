@@ -93,6 +93,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			event.payload,
 			pi.getThinkingLevel(),
 			activeModel?.thinkingDefault,
+			activeModel?.reasoningLevels,
 		);
 	});
 
