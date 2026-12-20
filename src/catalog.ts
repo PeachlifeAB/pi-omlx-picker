@@ -1,4 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -597,7 +604,18 @@ export function writeCatalogCache(apiRoot: string, models: OmlxModel[]): void {
 	try {
 		mkdirSync(join(getAgentDir(), "cache"), { recursive: true });
 		const data: CachedCatalog = { apiRoot, models, savedAt: Date.now() };
-		writeFileSync(CACHE_FILE, JSON.stringify(data, null, 2));
+		const tempFile = `${CACHE_FILE}.${process.pid}.${Date.now()}.tmp`;
+		try {
+			writeFileSync(tempFile, JSON.stringify(data, null, 2));
+			renameSync(tempFile, CACHE_FILE);
+		} catch (error) {
+			try {
+				unlinkSync(tempFile);
+			} catch {
+				// Best-effort cleanup of the temporary cache file.
+			}
+			throw error;
+		}
 	} catch {
 		// Ignore write errors — cache is best-effort
 	}

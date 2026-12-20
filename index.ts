@@ -28,47 +28,51 @@ import { toProviderConfig } from "./src/provider.ts";
 import { applyOmlxThinkingControls } from "./src/thinking.ts";
 
 const PROVIDER = PROVIDER_KEY;
-const EXTENSION_SINGLETON_KEY = Symbol.for("pi-omlx-picker/loaded");
+const SHARED_STATE_KEY = Symbol.for("pi-omlx-picker/shared-state");
 
 const STARTUP_TIMEOUT_MS = 2_000;
 const POLL_INTERVAL_MS = 10 * 60 * 1000;
 const BACKOFF_BASE_MS = 2_000;
 const BACKOFF_MAX_MS = 60_000;
 
-interface State {
+interface SharedState {
 	config: OmlxConfig | undefined;
 	catalog: OmlxModel[];
 	registered: boolean;
-	stopped: boolean;
 	lastError: string | undefined;
 	lastRefreshAt: string | undefined;
 	modelSettingsPath: string | undefined;
+	keyless: boolean;
+	participants: Set<ExtensionAPI>;
+	pollAbort: AbortController | undefined;
+	initialRefresh: Promise<RefreshResult> | undefined;
+	pollStartDelayMs: number | undefined;
 }
 
-export default async function (pi: ExtensionAPI): Promise<void> {
+function getSharedState(): SharedState {
 	const globalState = globalThis as Record<PropertyKey, unknown>;
-	if (globalState[EXTENSION_SINGLETON_KEY]) return;
-	globalState[EXTENSION_SINGLETON_KEY] = true;
-
-	const state: State = {
+	const existing = globalState[SHARED_STATE_KEY] as SharedState | undefined;
+	if (existing !== undefined) return existing;
+	const created: SharedState = {
 		config: undefined,
 		catalog: [],
 		registered: false,
-		stopped: false,
 		lastError: undefined,
 		lastRefreshAt: undefined,
 		modelSettingsPath: undefined,
+		keyless: false,
+		participants: new Set(),
+		pollAbort: undefined,
+		initialRefresh: undefined,
+		pollStartDelayMs: undefined,
 	};
+	globalState[SHARED_STATE_KEY] = created;
+	return created;
+}
 
-	registerCachedOrSetupModels(pi, state);
-	const initialResult = await refreshProvider(pi, state, {
-		timeoutMs: STARTUP_TIMEOUT_MS,
-	});
-	if (initialResult !== "registered") registerCachedOrSetupModels(pi, state);
-
-	void startPolling(pi, state).catch((err) => {
-		state.lastError = err instanceof Error ? err.message : String(err);
-	});
+export default async function (pi: ExtensionAPI): Promise<void> {
+	const shared = getSharedState();
+	shared.participants.add(pi);
 
 	pi.on("model_select", (event) => {
 		pickerDebug("model_select", {
@@ -88,7 +92,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					? Object.keys(event.payload as object)
 					: [],
 		});
-		const activeModel = findCatalogModel(state, ctx.model.id);
+		const activeModel = findCatalogModel(shared.catalog, ctx.model.id);
 		return applyOmlxThinkingControls(
 			event.payload,
 			pi.getThinkingLevel(),
@@ -97,25 +101,84 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 
 	pi.on("session_shutdown", () => {
-		state.stopped = true;
-		delete globalState[EXTENSION_SINGLETON_KEY];
+		shared.participants.delete(pi);
+		if (shared.participants.size === 0) stopPolling(shared);
 	});
+
+	registerCachedOrSetupModels(pi, shared);
+	const initialRefresh = startInitialRefresh(shared);
+	if (initialRefresh === undefined) {
+		ensurePolling(shared);
+		return;
+	}
+	const initialResult = await initialRefresh;
+	if (!shared.participants.has(pi)) return;
+	if (initialResult !== "registered") refreshRegistrationFallback(shared);
+	if (shared.participants.size === 0) return;
+	ensurePolling(
+		shared,
+		initialResult === "registered" ? POLL_INTERVAL_MS : BACKOFF_BASE_MS,
+	);
 }
 
-async function startPolling(pi: ExtensionAPI, state: State): Promise<void> {
-	let backoffMs = BACKOFF_BASE_MS;
-
-	while (!state.stopped) {
-		const result = await refreshProvider(pi, state, {
+function startInitialRefresh(
+	shared: SharedState,
+): Promise<RefreshResult> | undefined {
+	if (shared.pollAbort !== undefined) return undefined;
+	if (shared.initialRefresh === undefined) {
+		const refresh = refreshProvider(shared, {
 			timeoutMs: STARTUP_TIMEOUT_MS,
+		}).finally(() => {
+			if (shared.initialRefresh === refresh) shared.initialRefresh = undefined;
 		});
+		shared.initialRefresh = refresh;
+	}
+	return shared.initialRefresh;
+}
 
+function ensurePolling(shared: SharedState, initialDelayMs?: number): void {
+	if (shared.pollAbort !== undefined || shared.participants.size === 0) return;
+	if (initialDelayMs !== undefined) shared.pollStartDelayMs = initialDelayMs;
+	const controller = new AbortController();
+	shared.pollAbort = controller;
+	void pollLoop(shared, controller.signal)
+		.catch((err) => {
+			shared.lastError = err instanceof Error ? err.message : String(err);
+		})
+		.finally(() => {
+			if (shared.pollAbort === controller) shared.pollAbort = undefined;
+		});
+}
+
+function stopPolling(shared: SharedState): void {
+	const controller = shared.pollAbort;
+	if (controller === undefined) return;
+	shared.pollAbort = undefined;
+	shared.pollStartDelayMs = undefined;
+	controller.abort();
+}
+
+async function pollLoop(
+	shared: SharedState,
+	signal: AbortSignal,
+): Promise<void> {
+	let backoffMs = BACKOFF_BASE_MS;
+	let nextDelayMs = shared.pollStartDelayMs ?? 0;
+	shared.pollStartDelayMs = undefined;
+	while (!signal.aborted && shared.participants.size > 0) {
+		if (nextDelayMs > 0) await sleep(nextDelayMs, signal);
+		if (signal.aborted || shared.participants.size === 0) return;
+		const result = await refreshProvider(shared, {
+			timeoutMs: STARTUP_TIMEOUT_MS,
+			signal,
+		});
+		if (signal.aborted) return;
 		if (result === "registered") {
 			backoffMs = BACKOFF_BASE_MS;
-			await sleep(POLL_INTERVAL_MS);
+			nextDelayMs = POLL_INTERVAL_MS;
 		} else {
-			registerCachedOrSetupModels(pi, state);
-			await sleep(backoffMs);
+			refreshRegistrationFallback(shared);
+			nextDelayMs = backoffMs;
 			backoffMs = Math.min(backoffMs * 2, BACKOFF_MAX_MS);
 		}
 	}
@@ -129,64 +192,132 @@ function tryLoadConfig(): OmlxConfig | undefined {
 	}
 }
 
+type DiskRegistration =
+	| { kind: "models"; config: OmlxConfig; models: OmlxModel[] }
+	| { kind: "setup"; config: OmlxConfig; message: string };
+
+function readDiskRegistration(): DiskRegistration {
+	const config = tryLoadConfig() ?? {
+		apiRoot: DEFAULT_OMLX_BASE_URL,
+		apiKeyEnvVar: "OMLX_API_KEY",
+	};
+	const configured = resolveConfiguredApiKey() || hasOmlxTarget();
+	const models = configured
+		? registrableCachedModels(readCatalogCache(config.apiRoot))
+		: undefined;
+	if (models === undefined) {
+		return {
+			kind: "setup",
+			config,
+			message: configured
+				? "No cached OMLX models with real max_context_window/max_tokens; waiting for live catalog refresh."
+				: "OMLX credentials are not set. Run /login and choose OMLX.",
+		};
+	}
+	return { kind: "models", config, models };
+}
+
 // Attached to every registerProvider call so "Use a subscription" in pi's
 // native /login always offers OMLX with a base-URL prompt (e.g. a Tailscale
 // host) followed by an API key prompt. "Use an API key" only asks for a key.
 // The oauth login itself fetches and registers the real catalog before
 // returning, so pi's post-login modelRegistry.refresh() sees real models
 // immediately.
-function buildOmlxOauth(pi: ExtensionAPI, state: State) {
+function buildOmlxOauth(shared: SharedState) {
 	return {
 		name: "OMLX",
 		login: createLoginOmlx(async (baseUrl, apiKey) => {
 			const result = await fetchAndRegister(
-				pi,
-				state,
+				shared,
 				{ apiRoot: baseUrl, apiKeyEnvVar: "OMLX_API_KEY" },
 				apiKey,
 			);
 			return result === "registered"
 				? { ok: true as const }
-				: { ok: false as const, error: state.lastError ?? "unknown error" };
+				: { ok: false as const, error: shared.lastError ?? "unknown error" };
 		}),
 		refreshToken: refreshOmlxToken,
 		getApiKey: getOmlxApiKey,
 	};
 }
 
-function registerModels(
-	pi: ExtensionAPI,
-	state: State,
+function applyModelsState(
+	shared: SharedState,
 	config: OmlxConfig,
 	models: OmlxModel[],
-	modelSettingsPath?: string,
-	explicitApiKey?: string,
+	modelSettingsPath: string | undefined,
+	explicitApiKey: string | undefined,
 ): void {
-	const keyless = !explicitApiKey && !resolveConfiguredApiKey();
+	shared.config = config;
+	shared.catalog = models;
+	shared.registered = true;
+	shared.lastError = undefined;
+	shared.lastRefreshAt = new Date().toISOString();
+	shared.modelSettingsPath = modelSettingsPath;
+	shared.keyless = !explicitApiKey && !resolveConfiguredApiKey();
+}
+
+function applyLoginOnlyState(
+	shared: SharedState,
+	config: OmlxConfig,
+	message: string,
+): void {
+	shared.config = config;
+	shared.catalog = [];
+	shared.registered = false;
+	shared.lastError = message;
+	shared.lastRefreshAt = new Date().toISOString();
+	shared.modelSettingsPath = undefined;
+}
+
+function registerModelsOn(pi: ExtensionAPI, shared: SharedState): void {
+	if (shared.config === undefined) return;
 	pi.registerProvider(PROVIDER, {
 		name: "OMLX",
-		oauth: buildOmlxOauth(pi, state),
+		oauth: buildOmlxOauth(shared),
 		...toProviderConfig(
-			config.apiRoot,
-			config.apiKeyEnvVar,
-			models,
+			shared.config.apiRoot,
+			shared.config.apiKeyEnvVar,
+			shared.catalog,
 			undefined,
 			{
-				keyless,
+				keyless: shared.keyless,
 			},
 		),
 	});
-	state.config = config;
-	state.catalog = models;
-	state.registered = true;
-	state.lastError = undefined;
-	state.lastRefreshAt = new Date().toISOString();
-	state.modelSettingsPath = modelSettingsPath;
 	pickerDebug("provider_registered", {
 		provider: PROVIDER,
-		models: models.length,
+		models: shared.catalog.length,
 		streamSimple: true,
 	});
+}
+
+function registerLoginOnlyOn(pi: ExtensionAPI, shared: SharedState): void {
+	pi.unregisterProvider(PROVIDER);
+	pi.registerProvider(PROVIDER, {
+		name: "OMLX",
+		oauth: buildOmlxOauth(shared),
+	});
+}
+
+function registerAllParticipants(shared: SharedState): void {
+	for (const participant of shared.participants) {
+		try {
+			registerModelsOn(participant, shared);
+		} catch (err) {
+			shared.lastError = err instanceof Error ? err.message : String(err);
+		}
+	}
+}
+
+function registerLoginOnlyForAllParticipants(shared: SharedState): void {
+	for (const participant of shared.participants) {
+		try {
+			registerLoginOnlyOn(participant, shared);
+		} catch (err) {
+			shared.lastError = err instanceof Error ? err.message : String(err);
+		}
+	}
 }
 
 function isRegistrableModel(model: OmlxModel): boolean {
@@ -209,53 +340,91 @@ function missingLimitModelIds(models: OmlxModel[]): string[] {
 	return models.filter((model) => !isRegistrableModel(model)).map((m) => m.id);
 }
 
-function registerLoginOnlyProvider(pi: ExtensionAPI, state: State): void {
-	pi.unregisterProvider(PROVIDER);
-	pi.registerProvider(PROVIDER, {
-		name: "OMLX",
-		oauth: buildOmlxOauth(pi, state),
-	});
-}
-
-function registerCachedOrSetupModels(pi: ExtensionAPI, state: State): void {
-	const config = tryLoadConfig() ?? {
-		apiRoot: DEFAULT_OMLX_BASE_URL,
-		apiKeyEnvVar: "OMLX_API_KEY",
-	};
-	const configured = resolveConfiguredApiKey() || hasOmlxTarget();
-	const models = configured
-		? registrableCachedModels(readCatalogCache(config.apiRoot))
-		: undefined;
-	if (!models) {
-		state.config = config;
-		state.catalog = [];
-		state.registered = false;
-		state.lastError = configured
-			? "No cached OMLX models with real max_context_window/max_tokens; waiting for live catalog refresh."
-			: "OMLX credentials are not set. Run /login and choose OMLX.";
-		state.lastRefreshAt = new Date().toISOString();
-		state.modelSettingsPath = undefined;
-		registerLoginOnlyProvider(pi, state);
+function registerCachedOrSetupModels(
+	pi: ExtensionAPI,
+	shared: SharedState,
+): void {
+	const registration = readDiskRegistration();
+	if (registration.kind === "models") {
+		const modelSettingsPath =
+			shared.config?.apiRoot === registration.config.apiRoot
+				? shared.modelSettingsPath
+				: undefined;
+		applyModelsState(
+			shared,
+			registration.config,
+			registration.models,
+			modelSettingsPath,
+			undefined,
+		);
+		registerModelsOn(pi, shared);
 		return;
 	}
+	if (
+		shared.registered &&
+		shared.catalog.length > 0 &&
+		shared.config?.apiRoot === registration.config.apiRoot
+	) {
+		registerModelsOn(pi, shared);
+		return;
+	}
+	applyLoginOnlyState(shared, registration.config, registration.message);
+	registerLoginOnlyOn(pi, shared);
+}
 
-	registerModels(pi, state, config, models);
+function refreshRegistrationFallback(shared: SharedState): void {
+	const registration = readDiskRegistration();
+	if (registration.kind === "models") {
+		if (
+			shared.registered &&
+			shared.catalog.length > 0 &&
+			shared.config?.apiRoot === registration.config.apiRoot
+		) {
+			return;
+		}
+		const modelSettingsPath =
+			shared.config?.apiRoot === registration.config.apiRoot
+				? shared.modelSettingsPath
+				: undefined;
+		applyModelsState(
+			shared,
+			registration.config,
+			registration.models,
+			modelSettingsPath,
+			undefined,
+		);
+		registerAllParticipants(shared);
+		return;
+	}
+	if (
+		shared.registered &&
+		shared.catalog.length > 0 &&
+		shared.config?.apiRoot === registration.config.apiRoot
+	) {
+		return;
+	}
+	const alreadyLoginOnly =
+		!shared.registered &&
+		shared.catalog.length === 0 &&
+		shared.config?.apiRoot === registration.config.apiRoot &&
+		shared.config?.apiKeyEnvVar === registration.config.apiKeyEnvVar;
+	applyLoginOnlyState(shared, registration.config, registration.message);
+	if (!alreadyLoginOnly) registerLoginOnlyForAllParticipants(shared);
 }
 
 type RefreshResult = "registered" | "not_configured" | "failed";
 
 async function refreshProvider(
-	pi: ExtensionAPI,
-	state: State,
-	opts: { timeoutMs?: number } = {},
+	shared: SharedState,
+	opts: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<RefreshResult> {
 	const config = loadConfig();
 	const apiKey = resolveConfiguredApiKey();
 	if (!apiKey && !hasOmlxTarget()) {
-		state.lastError = "OMLX credentials are not set";
+		shared.lastError = "OMLX credentials are not set";
 		return "not_configured";
 	}
-	return fetchAndRegister(pi, state, config, apiKey ?? "", opts);
+	return fetchAndRegister(shared, config, apiKey ?? "", opts);
 }
 
 /**
@@ -266,11 +435,10 @@ async function refreshProvider(
  * calls modelRegistry.refresh() synchronously right after login() resolves.
  */
 async function fetchAndRegister(
-	pi: ExtensionAPI,
-	state: State,
+	shared: SharedState,
 	config: OmlxConfig,
 	apiKey: string,
-	opts: { timeoutMs?: number } = {},
+	opts: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<RefreshResult> {
 	const modelSettingsPath = resolveLocalModelSettingsPath(
 		process.env.OMLX_MODEL_SETTINGS_PATH,
@@ -281,17 +449,20 @@ async function fetchAndRegister(
 		models = await fetchModels(config.apiRoot, apiKey, {
 			modelSettingsPath,
 			timeoutMs: opts.timeoutMs,
+			...(opts.signal === undefined ? {} : { signal: opts.signal }),
 		});
 	} catch (err) {
-		state.lastError = err instanceof Error ? err.message : String(err);
+		if (opts.signal?.aborted) return "failed";
+		shared.lastError = err instanceof Error ? err.message : String(err);
 		return "failed";
 	}
+	if (opts.signal?.aborted) return "failed";
 
 	const missingLimitIds = missingLimitModelIds(models);
 	const registrable = models.filter(isRegistrableModel);
 
 	if (registrable.length === 0) {
-		state.lastError =
+		shared.lastError =
 			missingLimitIds.length > 0
 				? `No OMLX models have max_context_window and max_tokens (${missingLimitIds.length} models missing limits)`
 				: "OMLX returned 0 models";
@@ -299,20 +470,32 @@ async function fetchAndRegister(
 	}
 
 	writeCatalogCache(config.apiRoot, registrable);
-	registerModels(pi, state, config, registrable, modelSettingsPath, apiKey);
+	applyModelsState(shared, config, registrable, modelSettingsPath, apiKey);
+	registerAllParticipants(shared);
 	return "registered";
 }
 
 function findCatalogModel(
-	state: State,
+	catalog: OmlxModel[],
 	id: string | undefined,
 ): OmlxModel | undefined {
-	return id ? state.catalog.find((model) => model.id === id) : undefined;
+	return id ? catalog.find((model) => model.id === id) : undefined;
 }
 
-function sleep(ms: number): Promise<void> {
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+	if (signal.aborted) return Promise.resolve();
 	return new Promise((resolve) => {
-		const timer = setTimeout(resolve, ms);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const onAbort = () => {
+			if (timer !== undefined) clearTimeout(timer);
+			signal.removeEventListener("abort", onAbort);
+			resolve();
+		};
+		timer = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
 		timer.unref?.();
+		signal.addEventListener("abort", onAbort, { once: true });
 	});
 }
