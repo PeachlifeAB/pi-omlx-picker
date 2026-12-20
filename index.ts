@@ -24,7 +24,7 @@ import {
 	resolveConfiguredApiKey,
 } from "./src/config.ts";
 import { pickerDebug } from "./src/debug.ts";
-import { toProviderConfig } from "./src/provider.ts";
+import { isReasoningModel, toProviderConfig } from "./src/provider.ts";
 import { applyOmlxThinkingControls } from "./src/thinking.ts";
 
 const PROVIDER = PROVIDER_KEY;
@@ -92,7 +92,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		return applyOmlxThinkingControls(
 			event.payload,
 			pi.getThinkingLevel(),
-			activeModel?.thinkingDefault,
+			activeModel ? isReasoningModel(activeModel) : undefined,
 		);
 	});
 

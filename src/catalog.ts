@@ -26,6 +26,8 @@ export interface OmlxModel {
 	ttlSeconds?: number;
 	indexCacheFreq?: number;
 	reasoningParser?: string;
+	/** Thinking levels advertised by OMLX (`reasoning_levels` / `reasoning_efforts`). */
+	reasoningLevels?: string[];
 	activeProfileName?: string;
 	modelType?: string | null;
 	settingsSummary?: Record<string, unknown>;
@@ -64,6 +66,8 @@ interface OmlxModelsStatusResponse {
 		ttl_seconds?: number;
 		index_cache_freq?: number;
 		reasoning_parser?: string | null;
+		reasoning_levels?: string[] | null;
+		reasoning_efforts?: string[] | null;
 		active_profile_name?: string | null;
 		model_type?: string | null;
 		engine_type?: string | null;
@@ -81,6 +85,21 @@ interface OmlxGlobalSettingsResponse {
 interface OmlxGlobalDefaults {
 	contextWindow?: number;
 	maxTokens?: number;
+}
+
+function parseReasoningLevels(entry: {
+	reasoning_levels?: string[] | null;
+	reasoning_efforts?: string[] | null;
+}): string[] | undefined {
+	for (const raw of [entry.reasoning_levels, entry.reasoning_efforts]) {
+		if (!Array.isArray(raw)) continue;
+		const levels = raw
+			.filter((item): item is string => typeof item === "string")
+			.map((item) => item.trim().toLowerCase())
+			.filter((item) => item.length > 0);
+		if (levels.length > 0) return levels;
+	}
+	return undefined;
 }
 
 export function parseModelsResponse(json: unknown): OmlxModel[] {
@@ -163,6 +182,8 @@ export function parseModelsStatusResponse(json: unknown): OmlxModel[] {
 			entry.reasoning_parser.trim()
 		)
 			m.reasoningParser = entry.reasoning_parser;
+		const reasoningLevels = parseReasoningLevels(entry);
+		if (reasoningLevels) m.reasoningLevels = reasoningLevels;
 		if (
 			typeof entry.active_profile_name === "string" &&
 			entry.active_profile_name.trim()
@@ -468,6 +489,8 @@ export function applyLocalModelSettings(
 			next.ttlSeconds !== model.ttlSeconds ||
 			next.indexCacheFreq !== model.indexCacheFreq ||
 			next.reasoningParser !== model.reasoningParser ||
+			JSON.stringify(next.reasoningLevels) !==
+				JSON.stringify(model.reasoningLevels) ||
 			next.activeProfileName !== model.activeProfileName ||
 			next.modelType !== model.modelType ||
 			JSON.stringify(next.settingsSummary) !==
@@ -553,6 +576,8 @@ function applyModelSettingsEntry(
 		entry.reasoning_parser.trim()
 	)
 		next.reasoningParser = entry.reasoning_parser;
+	const reasoningLevels = parseReasoningLevels(entry);
+	if (reasoningLevels) next.reasoningLevels = reasoningLevels;
 	if (
 		typeof entry.active_profile_name === "string" &&
 		entry.active_profile_name.trim()

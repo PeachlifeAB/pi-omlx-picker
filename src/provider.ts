@@ -9,7 +9,11 @@ import {
 	type StreamTimeoutEvent,
 	streamOmlxOpenAICompletions,
 } from "./stream.ts";
-import { thinkingFormatFor } from "./thinking-format.ts";
+import {
+	normalizeReasoningLevels,
+	thinkingFormatFor,
+	thinkingLevelMapFor,
+} from "./thinking-format.ts";
 
 const BASE_COMPAT = {
 	supportsDeveloperRole: false,
@@ -57,8 +61,33 @@ function requirePositive(
 	);
 }
 
+export function isReasoningModel(m: OmlxModel): boolean {
+	// Explicit metadata wins: a model the user (or OMLX) turned thinking off for
+	// stays off even when the server advertises a reasoning ladder.
+	if (typeof m.thinkingDefault === "boolean") return m.thinkingDefault;
+	return reasoningLevelsFor(m) !== undefined;
+}
+
+/**
+ * OMLX's advertised thinking ladder, falling back to a local settings overlay
+ * that names either explicit levels or a single `reasoning_effort` value.
+ */
+function reasoningLevelsFor(m: OmlxModel): string[] | undefined {
+	if (normalizeReasoningLevels(m.reasoningLevels)) return m.reasoningLevels;
+	// Local settings overlays name a single effort, either flat
+	// (`chat_template_kwargs.reasoning_effort`) or under `thinking` in the
+	// catalog's settings summary.
+	const effort =
+		m.chatTemplateKwargs?.reasoning_effort ??
+		m.settingsSummary?.reasoningEffort;
+	return typeof effort === "string" && effort.trim() ? [effort] : undefined;
+}
+
 function toProviderModel(m: OmlxModel): ProviderModelConfig {
-	const reasoning = m.thinkingDefault === true;
+	const reasoning = isReasoningModel(m);
+	const thinkingLevelMap = reasoning
+		? thinkingLevelMapFor(reasoningLevelsFor(m))
+		: undefined;
 	return {
 		id: m.id,
 		name: m.displayName ?? m.id,
@@ -67,6 +96,7 @@ function toProviderModel(m: OmlxModel): ProviderModelConfig {
 		cost: { ...FREE_COST },
 		contextWindow: requirePositive(m.contextWindow, m.id, "max_context_window"),
 		maxTokens: requirePositive(m.maxTokens, m.id, "max_tokens"),
+		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 		compat: reasoning
 			? { ...BASE_COMPAT, thinkingFormat: thinkingFormatFor(m.reasoningParser) }
 			: { ...BASE_COMPAT },

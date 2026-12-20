@@ -153,6 +153,50 @@ test("parseModelsStatusResponse extracts Pi-supported fields and OMLX-only metad
 	]);
 });
 
+test("parseModelsStatusResponse keeps the reasoning ladder OMLX advertises", () => {
+	const json = {
+		models: [
+			{
+				id: "m1",
+				max_context_window: 150000,
+				max_tokens: 15000,
+				thinking_default: null,
+				reasoning_levels: ["off", "low", "high", "xhigh"],
+				reasoning_efforts: null,
+			},
+			{
+				id: "m2",
+				max_context_window: 150000,
+				max_tokens: 15000,
+				reasoning_efforts: ["LOW", "HIGH"],
+			},
+			{
+				id: "m3",
+				max_context_window: 150000,
+				max_tokens: 15000,
+				reasoning_levels: [],
+				reasoning_efforts: [],
+			},
+		],
+	};
+	assert.deepEqual(parseModelsStatusResponse(json), [
+		{
+			id: "m1",
+			contextWindow: 150000,
+			maxTokens: 15000,
+			thinkingDefault: null,
+			reasoningLevels: ["off", "low", "high", "xhigh"],
+		},
+		{
+			id: "m2",
+			contextWindow: 150000,
+			maxTokens: 15000,
+			reasoningLevels: ["low", "high"],
+		},
+		{ id: "m3", contextWindow: 150000, maxTokens: 15000 },
+	]);
+});
+
 test("parseModelsStatusResponse omits missing numeric fields", () => {
 	const json = {
 		models: [{ id: "m1" }, { id: "m2", max_context_window: 64000 }],

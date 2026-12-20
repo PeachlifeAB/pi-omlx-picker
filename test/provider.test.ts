@@ -99,3 +99,84 @@ test("toProviderConfig maps displayName to Pi name and keeps OMLX-only settings 
 	assert.equal("maxToolResultTokens" in model, false);
 	assert.equal("settingsSummary" in model, false);
 });
+
+test("toProviderConfig treats OMLX reasoning_levels as reasoning capable with a matching level map", () => {
+	const config = toProviderConfig("http://example.test/v1", "OMLX_API_KEY", [
+		{
+			id: "qwen-ladder",
+			thinkingDefault: null,
+			reasoningParser: "qwen",
+			reasoningLevels: ["off", "low", "high", "xhigh"],
+			contextWindow: 150000,
+			maxTokens: 15000,
+		},
+		{
+			id: "off-only",
+			reasoningLevels: ["off"],
+			contextWindow: 32768,
+			maxTokens: 8192,
+		},
+		{
+			id: "explicit-off",
+			thinkingDefault: false,
+			reasoningLevels: ["off", "low"],
+			contextWindow: 32768,
+			maxTokens: 8192,
+		},
+	]);
+
+	const ladder = config.models?.[0];
+	assert.equal(ladder?.reasoning, true);
+	assert.deepEqual(ladder?.thinkingLevelMap, {
+		off: "off",
+		minimal: null,
+		low: "low",
+		medium: null,
+		high: "high",
+		xhigh: "xhigh",
+		max: null,
+	});
+	assert.equal(
+		(ladder?.compat as { thinkingFormat?: string } | undefined)?.thinkingFormat,
+		"qwen-chat-template",
+	);
+
+	assert.equal(config.models?.[1]?.reasoning, false);
+	assert.equal(config.models?.[1]?.thinkingLevelMap, undefined);
+	assert.equal(config.models?.[2]?.reasoning, false);
+	assert.equal(config.models?.[2]?.thinkingLevelMap, undefined);
+});
+
+test("toProviderConfig falls back to a local reasoning_effort overlay when OMLX reports no ladder", () => {
+	const config = toProviderConfig("http://example.test/v1", "OMLX_API_KEY", [
+		{
+			id: "effort-overlay",
+			chatTemplateKwargs: { reasoning_effort: "medium" },
+			contextWindow: 32768,
+			maxTokens: 8192,
+		},
+		{
+			id: "summary-overlay",
+			thinkingDefault: null,
+			settingsSummary: { reasoningEffort: "high" },
+			contextWindow: 32768,
+			maxTokens: 8192,
+		},
+	]);
+
+	const first = config.models?.[0];
+	assert.equal(first?.reasoning, true);
+	assert.deepEqual(first?.thinkingLevelMap, {
+		off: "off",
+		minimal: null,
+		low: null,
+		medium: "medium",
+		high: null,
+		xhigh: null,
+		max: null,
+	});
+
+	const second = config.models?.[1];
+	assert.equal(second?.reasoning, true);
+	assert.equal(second?.thinkingLevelMap?.high, "high");
+});

@@ -50,6 +50,8 @@ Per-model schema:
 }
 ```
 
+Thinking levels are discovered without any overlay: OMLX's `/models/status` reports a `reasoning_levels` ladder (for example `["off", "low", "high", "xhigh"]`), and the extension registers exactly those levels for the model. If OMLX reports no ladder, a `chat_template_kwargs.reasoning_effort` value in the overlay (or in the catalog's settings summary) is used as the single advertised level. An explicit `enable_thinking: false` / `thinking_default: false` keeps the model non-reasoning even when a ladder is advertised.
+
 ## Stream timeout
 
 `OMLX_STREAM_FIRST_DELTA_TIMEOUT_MS` (default `120000`) controls how long the stream wrapper waits for the first meaningful body event (text delta, thinking delta, tool-call start, done, or error) after response headers arrive. On timeout the request aborts, retries once, and on the second failure emits an assistant error.
